@@ -1,0 +1,515 @@
+//@version=6
+indicator(
+     title = "NXS Quad-Engine Flow (4-Slot Manual Strings, Breadth Gate & Alerts)",
+     shorttitle = "NXS Vol Flow",
+     overlay = true,
+     max_lines_count = 500)
+
+// ==========================================
+// 1–4. GENERIC MANUAL LEVEL SLOTS (BLANK = SKIP / CURRENT CHART)
+// ==========================================
+bool   en1   = input.bool(true, "Enable Slot 1", group = "1. Engine 1")
+string sym1  = input.symbol("", "Symbol 1 (Blank = Current Chart)", group = "1. Engine 1")
+string lvls1 = input.string("", "Slot 1 Levels (Comma / Space / Line Separated)", tooltip = "Leave blank to skip this slot completely.", group = "1. Engine 1")
+int    tol1  = input.int(0, "Slot 1 Touch Tolerance (Ticks)", minval = 0, maxval = 50, group = "1. Engine 1")
+
+bool   en2   = input.bool(true, "Enable Slot 2", group = "2. Engine 2")
+string sym2  = input.symbol("", "Symbol 2 (Blank = Current Chart)", group = "2. Engine 2")
+string lvls2 = input.string("", "Slot 2 Levels (Comma / Space / Line Separated)", tooltip = "Leave blank to skip this slot completely.", group = "2. Engine 2")
+int    tol2  = input.int(0, "Slot 2 Touch Tolerance (Ticks)", minval = 0, maxval = 50, group = "2. Engine 2")
+
+bool   en3   = input.bool(true, "Enable Slot 3", group = "3. Engine 3")
+string sym3  = input.symbol("", "Symbol 3 (Blank = Current Chart)", group = "3. Engine 3")
+string lvls3 = input.string("", "Slot 3 Levels (Comma / Space / Line Separated)", tooltip = "Leave blank to skip this slot completely.", group = "3. Engine 3")
+int    tol3  = input.int(0, "Slot 3 Touch Tolerance (Ticks)", minval = 0, maxval = 50, group = "3. Engine 3")
+
+bool   en4   = input.bool(true, "Enable Slot 4", group = "4. Engine 4")
+string sym4  = input.symbol("", "Symbol 4 (Blank = Current Chart)", group = "4. Engine 4")
+string lvls4 = input.string("", "Slot 4 Levels (Comma / Space / Line Separated)", tooltip = "Leave blank to skip this slot completely.", group = "4. Engine 4")
+int    tol4  = input.int(0, "Slot 4 Touch Tolerance (Ticks)", minval = 0, maxval = 50, group = "4. Engine 4")
+
+// ==========================================
+// 5. BASKET CONFLUENCE & REACTION LOGIC
+// ==========================================
+int    minConfirm     = input.int(2, "Min Engines to Paint Confirmed", minval = 1, maxval = 4, tooltip = "Minimum active engines that must confirm on the same side before painting the chart candle. Auto-caps at the number of slots with pasted levels.", group = "5. Reaction & Confluence Logic")
+int    strongConfirm  = input.int(3, "Strong Cluster Threshold (Bright Color)", minval = 1, maxval = 4, tooltip = "When this many engines confirm on the same side simultaneously, upgrades the candle to the Strong Cluster color.", group = "5. Reaction & Confluence Logic")
+string yellowGateMode = input.string("Threshold-Aware (Clean)", "Yellow Gate Filter", options = ["Threshold-Aware (Clean)", "Any Engine Deciding"], tooltip = "Threshold-Aware only paints Yellow when enough engines are engaged (Confirmed + Deciding >= Min Confirmed) to actually trigger a confirmation on the next bar.", group = "5. Reaction & Confluence Logic")
+string decidingPrio   = input.string("Confirmed Overrides Deciding", "Deciding Gate Priority", options = ["Confirmed Overrides Deciding", "Deciding Holds Yellow Until Strong"], tooltip = "Confirmed Overrides Deciding keeps the candle Green/Red once Min Confirmed is reached so a late engine arming Yellow does not interrupt an active move.", group = "5. Reaction & Confluence Logic")
+bool   rthOnly        = input.bool(false, "Equity RTH Gate Only (09:30–16:00 NY)", tooltip = "Enable when loading individual US stocks onto a 24h futures chart so 15:59 states do not forward-fill overnight.", group = "5. Reaction & Confluence Logic")
+bool   resetOnNewDay  = input.bool(false, "Reset Engine State at New Trading Day", tooltip = "Enable for equities so prior-close states do not carry across overnight gaps.", group = "5. Reaction & Confluence Logic")
+string reactDirMode   = input.string("Bullish Only (Above)", "Reaction Direction", options = ["Both", "Bullish Only (Above)", "Bearish Only (Below)"], group = "5. Reaction & Confluence Logic")
+string reactTrigMode  = input.string("Bounce & Reclaim (Any Close)", "Trigger Condition", options = ["Bounce & Reclaim (Any Close)", "Wick Probe Only (Same-Bar)"], group = "5. Reaction & Confluence Logic")
+int    confirmDelay   = input.int(1, "Deciding Phase (Confirmation Candles)", minval = 0, maxval = 20, group = "5. Reaction & Confluence Logic")
+int    colorDuration  = input.int(5, "Confirmed Color Duration (X Candles)", minval = 1, maxval = 100, group = "5. Reaction & Confluence Logic")
+bool   cancelOnBreak  = input.bool(true, "Stop Coloring if Candle Closes Back Across Level", group = "5. Reaction & Confluence Logic")
+
+// ==========================================
+// 6. FLOW COLORS
+// ==========================================
+bool  showPendingCol = input.bool(true, "Color Candles While Deciding (Yellow Gate)", group = "6. Flow Colors")
+color pendingCol     = input.color(#ffeb3b, "Deciding Candle Color", group = "6. Flow Colors")
+color strongBullCol  = input.color(#00e676, "Strong Cluster — Bullish", group = "6. Flow Colors")
+color baseBullCol    = input.color(#66bb6a, "Base Confirmed — Bullish", group = "6. Flow Colors")
+color strongBearCol  = input.color(#ff1744, "Strong Cluster — Bearish", group = "6. Flow Colors")
+color baseBearCol    = input.color(#ff9800, "Base Confirmed — Bearish", group = "6. Flow Colors")
+color divCol         = input.color(#d500f9, "Divergence (Both Sides Confirmed)", group = "6. Flow Colors")
+
+// ==========================================
+// 7. OPTIONAL STATUS STRIP & LEVEL LINES
+// ==========================================
+bool   showStrip    = input.bool(true, "Show Compact Active-Engine Strip", tooltip = "Displays only slots with pasted level strings so you can see in a glance which tickers painted the bar.", group = "7. Strip & Level Lines")
+string stripPosStr  = input.string("Bottom Right", "Strip Position", options = ["Bottom Right", "Bottom Left", "Top Right", "Top Left"], group = "7. Strip & Level Lines")
+string stripSizeStr = input.string("Small", "Strip Text Size", options = ["Tiny", "Small", "Normal"], group = "7. Strip & Level Lines")
+color  stripBg      = input.color(color.new(#131722, 15), "Neutral Pill Background", group = "7. Strip & Level Lines")
+
+bool   showLines    = input.bool(false, "Draw Lines When Chart Matches Engine Symbol", tooltip = "Automatically hidden on unrelated charts so your price scale never gets squished.", group = "7. Strip & Level Lines")
+color  lineCol      = input.color(color.new(color.white, 35), "Level Line Color", group = "7. Strip & Level Lines")
+string lineStyStr   = input.string("Dotted", "Level Line Style", options = ["Solid", "Dashed", "Dotted"], group = "7. Strip & Level Lines")
+int    lineWidth    = input.int(1, "Level Line Width", minval = 1, maxval = 4, group = "7. Strip & Level Lines")
+
+// ==========================================
+// 8. ALERTS
+// ==========================================
+bool   enableAlerts = input.bool(true, "Enable Yellow -> Confirmed Alerts", group = "8. Alerts")
+string alertMode    = input.string("Chart Bar Flip (Basket Confirmed)", "Alert Trigger Mode", options = ["Chart Bar Flip (Basket Confirmed)", "Any Engine Flip (Per Ticker)"], group = "8. Alerts")
+string alertTiming  = input.string("Once Per Bar Close", "Alert Timing", options = ["Once Per Bar Close", "Once Per Bar (Intrabar)"], group = "8. Alerts")
+bool   alertOnDiv   = input.bool(false, "Alert on Divergence Flips (Purple)", group = "8. Alerts")
+
+// ==========================================
+// LEVEL PARSING & FORMATTING HELPERS
+// ==========================================
+f_addUnique(array<float> arr, float val) =>
+    if not na(val) and val > 0
+        bool exists = false
+        if array.size(arr) > 0
+            for i = 0 to array.size(arr) - 1
+                if math.abs(val - array.get(arr, i)) < 1e-6
+                    exists := true
+                    break
+        if not exists
+            array.push(arr, val)
+
+f_parseInto(array<float> arr, string rawStr) =>
+    string s = str.replace_all(rawStr, "\r", ",")
+    s := str.replace_all(s, "\n", ",")
+    s := str.replace_all(s, "\t", ",")
+    s := str.replace_all(s, ";", ",")
+    s := str.replace_all(s, " ", ",")
+    if str.length(s) > 0
+        array<string> parts = str.split(s, ",")
+        for i = 0 to array.size(parts) - 1
+            string tok = str.trim(array.get(parts, i))
+            if str.length(tok) > 0
+                f_addUnique(arr, str.tonumber(tok))
+
+f_cleanSym(string s) =>
+    string std = str.length(s) > 0 ? ticker.standard(s) : ticker.standard(syminfo.tickerid)
+    array<string> parts = str.split(std, ":")
+    array.size(parts) > 1 ? array.get(parts, array.size(parts) - 1) : std
+
+f_fmtPrice(float p, float tick) =>
+    string out = "na"
+    if not na(p)
+        float t = nz(tick, syminfo.mintick)
+        if t > 0 and math.abs(t - math.round(t)) < 1e-8
+            out := str.tostring(p, "#")
+        else if t > 0 and math.abs(t * 10 - math.round(t * 10)) < 1e-8
+            out := str.tostring(p, "0.0")
+        else if t > 0 and math.abs(t * 100 - math.round(t * 100)) < 1e-8
+            out := str.tostring(p, "0.00")
+        else if t > 0 and math.abs(t * 1000 - math.round(t * 1000)) < 1e-8
+            out := str.tostring(p, "0.000")
+        else if t > 0 and math.abs(t * 10000 - math.round(t * 10000)) < 1e-8
+            out := str.tostring(p, "0.0000")
+        else
+            out := str.tostring(p)
+    out
+
+f_dirTxt(int d) =>
+    d == 1 ? "BULL" : d == -1 ? "BEAR" : "NEUTRAL"
+
+// ==========================================
+// VERBATIM PER-SYMBOL REACTION & DECIDING STATE MACHINE
+// Returns: [state, flipDir, flipLvl, actLvl, pendLvl, mintick, barTime]
+// state: 1 = Bull, -1 = Bear, 2 = Bull Deciding, -2 = Bear Deciding, 0 = Neutral
+// ==========================================
+f_evalEngine(bool enabled, string bulkStr, int tolTicks, string dirMode, string trigMode, int delayBars, int durBars, bool cancelBrk, bool rstDay) =>
+    var array<float> lvls = array.new<float>()
+    var bool parsed = false
+    if not parsed and enabled
+        f_parseInto(lvls, bulkStr)
+        parsed := true
+
+    var int   actDir  = 0
+    var float actLvl  = na
+    var int   actRem  = 0
+
+    var int   pendDir = 0
+    var float pendLvl = na
+    var int   pendCnt = 0
+
+    bool isNewDay = timeframe.change("1D")
+    if rstDay and isNewDay
+        actDir  := 0
+        actLvl  := na
+        actRem  := 0
+        pendDir := 0
+        pendLvl := na
+        pendCnt := 0
+
+    int   state   = 0
+    int   flipDir = 0
+    float flipLvl = na
+
+    if enabled and array.size(lvls) > 0 and not na(open) and not na(high) and not na(low) and not na(close)
+        bool justActivated  = false
+        bool undecidedTouch = false
+
+        // 1. Advance or cancel ongoing Deciding phase
+        if pendDir != 0
+            bool held = pendDir == 1 ? close > pendLvl : close < pendLvl
+            if held
+                pendCnt += 1
+                if pendCnt >= delayBars
+                    actDir        := pendDir
+                    actLvl        := pendLvl
+                    actRem        := durBars
+                    flipDir       := pendDir
+                    flipLvl       := pendLvl
+                    pendDir       := 0
+                    pendLvl       := na
+                    pendCnt       := 0
+                    justActivated := true
+            if not held
+                pendDir := 0
+                pendLvl := na
+                pendCnt := 0
+
+        // 2. Maintain or cancel ongoing Confirmed coloring
+        if not justActivated and actRem > 0
+            bool broken = cancelBrk and (actDir == 1 ? close < actLvl : close > actLvl)
+            if broken
+                actDir := 0
+                actLvl := na
+                actRem := 0
+            else
+                actRem -= 1
+                if actRem <= 0
+                    actDir := 0
+                    actLvl := na
+                    actRem := 0
+
+        // 3. Scan manual levels for a fresh touch / probe / reclaim
+        int lvlCount = array.size(lvls)
+        if not justActivated and lvlCount > 0
+            float tol     = tolTicks * syminfo.mintick
+            bool allowBul = dirMode != "Bearish Only (Below)"
+            bool allowBr  = dirMode != "Bullish Only (Above)"
+            bool wickOnly = trigMode == "Wick Probe Only (Same-Bar)"
+
+            float bestBullLvl = na
+            float bestBearLvl = na
+
+            for idx = 0 to lvlCount - 1
+                float L = array.get(lvls, idx)
+                if low <= L + tol and high >= L - tol and math.abs(close - L) < syminfo.mintick * 0.5
+                    undecidedTouch := true
+                if allowBul
+                    bool hitBul = wickOnly ? (open > L and low <= L + tol and close > L) : (low <= L + tol and close > L)
+                    if hitBul
+                        bestBullLvl := na(bestBullLvl) ? L : math.max(bestBullLvl, L)
+                if allowBr
+                    bool hitBr = wickOnly ? (open < L and high >= L - tol and close < L) : (high >= L - tol and close < L)
+                    if hitBr
+                        bestBearLvl := na(bestBearLvl) ? L : math.min(bestBearLvl, L)
+
+            int   trigDir = 0
+            float trigLvl = na
+            if not na(bestBullLvl) and not na(bestBearLvl)
+                if close >= open
+                    trigDir := 1
+                    trigLvl := bestBullLvl
+                else
+                    trigDir := -1
+                    trigLvl := bestBearLvl
+            else if not na(bestBullLvl)
+                trigDir := 1
+                trigLvl := bestBullLvl
+            else if not na(bestBearLvl)
+                trigDir := -1
+                trigLvl := bestBearLvl
+
+            if trigDir != 0
+                if delayBars == 0
+                    bool sameAct0 = actRem > 0 and actDir == trigDir and not na(actLvl) and math.abs(trigLvl - actLvl) <= syminfo.mintick * 0.5
+                    if not sameAct0
+                        flipDir := trigDir
+                        flipLvl := trigLvl
+                    actDir  := trigDir
+                    actLvl  := trigLvl
+                    actRem  := durBars
+                    pendDir := 0
+                    pendLvl := na
+                    pendCnt := 0
+                else
+                    bool samePend = pendDir == trigDir and not na(pendLvl) and math.abs(trigLvl - pendLvl) <= syminfo.mintick * 0.5
+                    bool sameAct  = actRem > 0 and actDir == trigDir and not na(actLvl) and math.abs(trigLvl - actLvl) <= syminfo.mintick * 0.5
+                    if not samePend and not sameAct
+                        actDir  := 0
+                        actLvl  := na
+                        actRem  := 0
+                        pendDir := trigDir
+                        pendLvl := trigLvl
+                        pendCnt := 0
+
+        if pendDir != 0 or undecidedTouch
+            state := pendDir == -1 ? -2 : (pendDir == 1 ? 2 : (dirMode == "Bearish Only (Below)" ? -2 : 2))
+        else if actRem > 0
+            state := actDir
+
+    [state, flipDir, flipLvl, actLvl, pendLvl, syminfo.mintick, time]
+
+// ==========================================
+// RESOLVE ACTIVE SLOTS & RUN 4 INDEPENDENT ENGINES
+// ==========================================
+bool act1 = en1 and str.length(str.trim(lvls1)) > 0
+bool act2 = en2 and str.length(str.trim(lvls2)) > 0
+bool act3 = en3 and str.length(str.trim(lvls3)) > 0
+bool act4 = en4 and str.length(str.trim(lvls4)) > 0
+
+string reqSym1 = act1 and str.length(sym1) > 0 ? sym1 : syminfo.tickerid
+string reqSym2 = act2 and str.length(sym2) > 0 ? sym2 : syminfo.tickerid
+string reqSym3 = act3 and str.length(sym3) > 0 ? sym3 : syminfo.tickerid
+string reqSym4 = act4 and str.length(sym4) > 0 ? sym4 : syminfo.tickerid
+
+[rS1, rF1, rFL1, rAL1, rPL1, rTk1, rT1] = request.security(reqSym1, timeframe.period, f_evalEngine(act1, lvls1, tol1, reactDirMode, reactTrigMode, confirmDelay, colorDuration, cancelOnBreak, resetOnNewDay), gaps = barmerge.gaps_off, lookahead = barmerge.lookahead_off)
+[rS2, rF2, rFL2, rAL2, rPL2, rTk2, rT2] = request.security(reqSym2, timeframe.period, f_evalEngine(act2, lvls2, tol2, reactDirMode, reactTrigMode, confirmDelay, colorDuration, cancelOnBreak, resetOnNewDay), gaps = barmerge.gaps_off, lookahead = barmerge.lookahead_off)
+[rS3, rF3, rFL3, rAL3, rPL3, rTk3, rT3] = request.security(reqSym3, timeframe.period, f_evalEngine(act3, lvls3, tol3, reactDirMode, reactTrigMode, confirmDelay, colorDuration, cancelOnBreak, resetOnNewDay), gaps = barmerge.gaps_off, lookahead = barmerge.lookahead_off)
+[rS4, rF4, rFL4, rAL4, rPL4, rTk4, rT4] = request.security(reqSym4, timeframe.period, f_evalEngine(act4, lvls4, tol4, reactDirMode, reactTrigMode, confirmDelay, colorDuration, cancelOnBreak, resetOnNewDay), gaps = barmerge.gaps_off, lookahead = barmerge.lookahead_off)
+
+// Optional RTH gate & fresh-bar guard (blocks duplicate alerts on forward-filled bars)
+bool inChartRth = not rthOnly or not timeframe.isintraday or not na(time(timeframe.period, "0930-1600:23456", "America/New_York"))
+
+int  bt1 = nz(rT1, 0), bool fresh1 = bt1 != nz(bt1[1], 0)
+int  bt2 = nz(rT2, 0), bool fresh2 = bt2 != nz(bt2[1], 0)
+int  bt3 = nz(rT3, 0), bool fresh3 = bt3 != nz(bt3[1], 0)
+int  bt4 = nz(rT4, 0), bool fresh4 = bt4 != nz(bt4[1], 0)
+
+int   s1 = act1 and inChartRth ? nz(rS1, 0) : 0, int f1 = act1 and inChartRth and fresh1 ? nz(rF1, 0) : 0, float fl1 = act1 ? rFL1 : na, float al1 = act1 ? rAL1 : na, float pl1 = act1 ? rPL1 : na, float tk1 = nz(rTk1, syminfo.mintick)
+int   s2 = act2 and inChartRth ? nz(rS2, 0) : 0, int f2 = act2 and inChartRth and fresh2 ? nz(rF2, 0) : 0, float fl2 = act2 ? rFL2 : na, float al2 = act2 ? rAL2 : na, float pl2 = act2 ? rPL2 : na, float tk2 = nz(rTk2, syminfo.mintick)
+int   s3 = act3 and inChartRth ? nz(rS3, 0) : 0, int f3 = act3 and inChartRth and fresh3 ? nz(rF3, 0) : 0, float fl3 = act3 ? rFL3 : na, float al3 = act3 ? rAL3 : na, float pl3 = act3 ? rPL3 : na, float tk3 = nz(rTk3, syminfo.mintick)
+int   s4 = act4 and inChartRth ? nz(rS4, 0) : 0, int f4 = act4 and inChartRth and fresh4 ? nz(rF4, 0) : 0, float fl4 = act4 ? rFL4 : na, float al4 = act4 ? rAL4 : na, float pl4 = act4 ? rPL4 : na, float tk4 = nz(rTk4, syminfo.mintick)
+
+string n1 = f_cleanSym(reqSym1)
+string n2 = f_cleanSym(reqSym2)
+string n3 = f_cleanSym(reqSym3)
+string n4 = f_cleanSym(reqSym4)
+
+// ==========================================
+// BREADTH & BAR COLOR MAPPER
+// barState: 0=Neutral, 99=Yellow, 1=BaseBull, 2=StrongBull,
+//          -1=BaseBear, -2=StrongBear, 3=Divergence
+// ==========================================
+int activeSlots = (act1 ? 1 : 0) + (act2 ? 1 : 0) + (act3 ? 1 : 0) + (act4 ? 1 : 0)
+int effMin      = activeSlots > 0 ? math.min(minConfirm, activeSlots) : minConfirm
+int effStrong   = activeSlots > 0 ? math.min(math.max(strongConfirm, effMin), activeSlots) : strongConfirm
+
+int bullCnt     = (s1 == 1 ? 1 : 0) + (s2 == 1 ? 1 : 0) + (s3 == 1 ? 1 : 0) + (s4 == 1 ? 1 : 0)
+int bearCnt     = (s1 == -1 ? 1 : 0) + (s2 == -1 ? 1 : 0) + (s3 == -1 ? 1 : 0) + (s4 == -1 ? 1 : 0)
+int pendBullCnt = (s1 == 2 ? 1 : 0) + (s2 == 2 ? 1 : 0) + (s3 == 2 ? 1 : 0) + (s4 == 2 ? 1 : 0)
+int pendBearCnt = (s1 == -2 ? 1 : 0) + (s2 == -2 ? 1 : 0) + (s3 == -2 ? 1 : 0) + (s4 == -2 ? 1 : 0)
+
+bool isBaseBull   = activeSlots > 0 and bullCnt >= effMin
+bool isStrongBull = activeSlots > 0 and bullCnt >= effStrong
+bool isBaseBear   = activeSlots > 0 and bearCnt >= effMin
+bool isStrongBear = activeSlots > 0 and bearCnt >= effStrong
+bool isDiv        = isBaseBull and isBaseBear
+
+bool bullCanFlip  = pendBullCnt > 0 and (bullCnt + pendBullCnt) >= effMin
+bool bearCanFlip  = pendBearCnt > 0 and (bearCnt + pendBearCnt) >= effMin
+bool gateYellow   = activeSlots > 0 and (yellowGateMode == "Threshold-Aware (Clean)" ? (bullCanFlip or bearCanFlip) : ((pendBullCnt + pendBearCnt) > 0))
+
+int   barState = 0
+color barPaint = na
+
+if isDiv
+    barState := 3
+    barPaint := divCol
+else if decidingPrio == "Confirmed Overrides Deciding"
+    if isStrongBull
+        barState := 2
+        barPaint := strongBullCol
+    else if isStrongBear
+        barState := -2
+        barPaint := strongBearCol
+    else if isBaseBull
+        barState := 1
+        barPaint := baseBullCol
+    else if isBaseBear
+        barState := -1
+        barPaint := baseBearCol
+    else if gateYellow
+        barState := 99
+        barPaint := showPendingCol ? pendingCol : na
+else
+    if isStrongBull
+        barState := 2
+        barPaint := strongBullCol
+    else if isStrongBear
+        barState := -2
+        barPaint := strongBearCol
+    else if gateYellow
+        barState := 99
+        barPaint := showPendingCol ? pendingCol : na
+    else if isBaseBull
+        barState := 1
+        barPaint := baseBullCol
+    else if isBaseBear
+        barState := -1
+        barPaint := baseBearCol
+
+barcolor(barPaint)
+
+// ==========================================
+// ALERTS (BASKET CONFIRMED OR PER-TICKER FLIP)
+// ==========================================
+if enableAlerts and activeSlots > 0
+    int  prevBarState = nz(barState[1], 0)
+    bool anyTickFlip  = f1 != 0 or f2 != 0 or f3 != 0 or f4 != 0
+    bool allowDiv     = alertOnDiv or barState != 3
+    bool isConfNow    = barState == 1 or barState == 2 or barState == -1 or barState == -2 or (barState == 3 and alertOnDiv)
+    bool wasConfSame  = prevBarState == barState
+    bool upgradedBull = barState == 2 and prevBarState == 1
+    bool upgradedBear = barState == -2 and prevBarState == -1
+    bool enteredConf  = isConfNow and (prevBarState == 0 or prevBarState == 99 or upgradedBull or upgradedBear or (prevBarState != barState and not wasConfSame))
+
+    bool shouldFire = alertMode == "Chart Bar Flip (Basket Confirmed)"
+         ? (enteredConf and allowDiv)
+         : (anyTickFlip and allowDiv)
+
+    if shouldFire
+        array<string> flipped = array.new<string>()
+        if f1 != 0
+            array.push(flipped, n1 + " " + f_dirTxt(f1) + " @ " + f_fmtPrice(fl1, tk1))
+        if f2 != 0
+            array.push(flipped, n2 + " " + f_dirTxt(f2) + " @ " + f_fmtPrice(fl2, tk2))
+        if f3 != 0
+            array.push(flipped, n3 + " " + f_dirTxt(f3) + " @ " + f_fmtPrice(fl3, tk3))
+        if f4 != 0
+            array.push(flipped, n4 + " " + f_dirTxt(f4) + " @ " + f_fmtPrice(fl4, tk4))
+
+        array<string> activeList = array.new<string>()
+        if s1 == 1 or s1 == -1
+            array.push(activeList, n1 + " " + f_dirTxt(s1) + " @ " + f_fmtPrice(al1, tk1))
+        if s2 == 1 or s2 == -1
+            array.push(activeList, n2 + " " + f_dirTxt(s2) + " @ " + f_fmtPrice(al2, tk2))
+        if s3 == 1 or s3 == -1
+            array.push(activeList, n3 + " " + f_dirTxt(s3) + " @ " + f_fmtPrice(al3, tk3))
+        if s4 == 1 or s4 == -1
+            array.push(activeList, n4 + " " + f_dirTxt(s4) + " @ " + f_fmtPrice(al4, tk4))
+
+        string stateLbl = switch barState
+            2  => "STRONG BULL (" + str.tostring(bullCnt) + "/" + str.tostring(activeSlots) + ")"
+            1  => "BASE BULL (" + str.tostring(bullCnt) + "/" + str.tostring(activeSlots) + ")"
+            -2 => "STRONG BEAR (" + str.tostring(bearCnt) + "/" + str.tostring(activeSlots) + ")"
+            -1 => "BASE BEAR (" + str.tostring(bearCnt) + "/" + str.tostring(activeSlots) + ")"
+            3  => "DIVERGENCE (B:" + str.tostring(bullCnt) + " S:" + str.tostring(bearCnt) + ")"
+            99 => "DECIDING YELLOW"
+            => "SINGLE ENGINE FLIP"
+
+        string trigPart = array.size(flipped) > 0 ? "Flip: " + array.join(flipped, ", ") : "Confirmed"
+        string actPart  = array.size(activeList) > 0 ? " | Active: " + array.join(activeList, ", ") : ""
+        string alertMsg = "[" + syminfo.ticker + " " + timeframe.period + "] " + stateLbl + " | " + trigPart + actPart
+        string aFreq    = alertTiming == "Once Per Bar Close" ? alert.freq_once_per_bar_close : alert.freq_once_per_bar
+        alert(alertMsg, aFreq)
+
+// ==========================================
+// COMPACT ACTIVE-ENGINE STATUS STRIP
+// ==========================================
+stripPos = switch stripPosStr
+    "Bottom Left" => position.bottom_left
+    "Top Right"   => position.top_right
+    "Top Left"    => position.top_left
+    => position.bottom_right
+
+stripTxt = switch stripSizeStr
+    "Tiny"   => size.tiny
+    "Normal" => size.normal
+    => size.small
+
+var table strip = showStrip ? table.new(stripPos, 5, 2, bgcolor = stripBg, border_width = 1, border_color = color.new(color.gray, 60), frame_width = 1, frame_color = color.new(color.gray, 45)) : na
+
+f_drawPill(table t, int colIdx, string name, int st, float aLvl, float pLvl, float tk) =>
+    color bg = switch st
+        1  => color.new(strongBullCol, 15)
+        -1 => color.new(strongBearCol, 15)
+        2  => color.new(pendingCol, 10)
+        -2 => color.new(pendingCol, 10)
+        => stripBg
+    color fg = (st == 2 or st == -2) ? color.black : (st == 1 or st == -1 ? color.white : color.silver)
+    string sub = (st == 1 or st == -1) ? f_fmtPrice(aLvl, tk) : ((st == 2 or st == -2) ? f_fmtPrice(pLvl, tk) : "—")
+    table.cell(t, colIdx, 0, name, text_color = fg, bgcolor = bg, text_size = stripTxt, text_halign = text.align_center)
+    table.cell(t, colIdx, 1, sub,  text_color = fg, bgcolor = bg, text_size = size.tiny, text_halign = text.align_center)
+    true
+
+if barstate.islast and showStrip
+    table.clear(strip, 0, 0, 4, 1)
+    if activeSlots > 0
+        color sumBg = switch barState
+            2  => color.new(strongBullCol, 15)
+            1  => color.new(baseBullCol, 20)
+            -2 => color.new(strongBearCol, 15)
+            -1 => color.new(baseBearCol, 20)
+            3  => color.new(divCol, 15)
+            99 => color.new(pendingCol, 10)
+            => stripBg
+        color sumFg = barState == 99 ? color.black : color.white
+        string sumTxt = reactDirMode == "Bullish Only (Above)"
+             ? (str.tostring(bullCnt) + "/" + str.tostring(activeSlots))
+             : ("B:" + str.tostring(bullCnt) + " S:" + str.tostring(bearCnt))
+        table.cell(strip, 0, 0, "FLOW", text_color = sumFg, bgcolor = sumBg, text_size = stripTxt, text_halign = text.align_center)
+        table.cell(strip, 0, 1, sumTxt, text_color = sumFg, bgcolor = sumBg, text_size = size.tiny, text_halign = text.align_center)
+
+        int cIdx = 1
+        if act1
+            f_drawPill(strip, cIdx, n1, s1, al1, pl1, tk1)
+            cIdx += 1
+        if act2
+            f_drawPill(strip, cIdx, n2, s2, al2, pl2, tk2)
+            cIdx += 1
+        if act3
+            f_drawPill(strip, cIdx, n3, s3, al3, pl3, tk3)
+            cIdx += 1
+        if act4
+            f_drawPill(strip, cIdx, n4, s4, al4, pl4, tk4)
+            cIdx += 1
+
+// ==========================================
+// DRAW LINES ONLY IF CURRENT CHART MATCHES AN ENGINE SLOT
+// ==========================================
+var bool linesDrawn = false
+if showLines and not linesDrawn and barstate.islast
+    string curClean = f_cleanSym(syminfo.tickerid)
+    array<float> drawLvls = array.new<float>()
+    if act1 and n1 == curClean
+        f_parseInto(drawLvls, lvls1)
+    if act2 and n2 == curClean
+        f_parseInto(drawLvls, lvls2)
+    if act3 and n3 == curClean
+        f_parseInto(drawLvls, lvls3)
+    if act4 and n4 == curClean
+        f_parseInto(drawLvls, lvls4)
+
+    int drawCount = math.min(array.size(drawLvls), 480)
+    if drawCount > 0
+        string lStyle = switch lineStyStr
+            "Solid"  => line.style_solid
+            "Dashed" => line.style_dashed
+            => line.style_dotted
+
+        int x1 = math.max(0, bar_index - 1)
+        int x2 = bar_index + 1
+        for i = 0 to drawCount - 1
+            float p = array.get(drawLvls, i)
+            line.new(x1, p, x2, p, xloc = xloc.bar_index, extend = extend.both, color = lineCol, style = lStyle, width = lineWidth)
+    linesDrawn := true
